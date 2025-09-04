@@ -1,0 +1,186 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jwt-config
+  namespace: quantum-platform
+data:
+  jwt.properties: |
+    # JWT Configuration for Quantum Financial Platform
+    
+    # Issuer configuration
+    jwt.issuer=quantum-financial-platform
+    jwt.audience=quantum-services
+    
+    # Token expiration (in seconds)
+    jwt.access-token.expiration=3600
+    jwt.refresh-token.expiration=86400
+    
+    # Algorithm configuration
+    jwt.algorithm=HS256
+    
+    # Claims configuration
+    jwt.claims.user-id=sub
+    jwt.claims.username=username
+    jwt.claims.roles=roles
+    jwt.claims.permissions=permissions
+    jwt.claims.tenant-id=tenant_id
+    
+    # Security headers
+    security.headers.x-frame-options=DENY
+    security.headers.x-content-type-options=nosniff
+    security.headers.x-xss-protection=1; mode=block
+    security.headers.strict-transport-security=max-age=31536000; includeSubDomains
+    
+    # CORS configuration
+    cors.allowed-origins=https://app.quantum-platform.com,https://admin.quantum-platform.com
+    cors.allowed-methods=GET,POST,PUT,DELETE,OPTIONS
+    cors.allowed-headers=Authorization,Content-Type,X-Requested-With,X-Idempotency-Key
+    cors.exposed-headers=X-Total-Count,X-Rate-Limit-Remaining
+    cors.allow-credentials=true
+    cors.max-age=3600
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: jwt-secrets
+  namespace: quantum-platform
+type: Opaque
+stringData:
+  agent-fabric-secret: "${AGENT_FABRIC_JWT_SECRET}"
+  mobile-app-secret: "${MOBILE_APP_JWT_SECRET}"
+  web-app-secret: "${WEB_APP_JWT_SECRET}"
+  service-to-service-secret: "${SERVICE_JWT_SECRET}"
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mtls-config
+  namespace: quantum-platform
+data:
+  mtls.properties: |
+    # mTLS Configuration
+    
+    # Certificate authority
+    mtls.ca.cert-path=/etc/ssl/certs/ca.crt
+    mtls.ca.key-path=/etc/ssl/private/ca.key
+    
+    # Client certificate validation
+    mtls.client.verify=true
+    mtls.client.cert-path=/etc/ssl/certs/client.crt
+    mtls.client.key-path=/etc/ssl/private/client.key
+    
+    # Server certificate
+    mtls.server.cert-path=/etc/ssl/certs/server.crt
+    mtls.server.key-path=/etc/ssl/private/server.key
+    
+    # TLS version and ciphers
+    mtls.tls.version=TLSv1.3
+    mtls.tls.ciphers=TLS_AES_256_GCM_SHA384,TLS_CHACHA20_POLY1305_SHA256,TLS_AES_128_GCM_SHA256
+    
+    # Certificate validation
+    mtls.cert.validation.enabled=true
+    mtls.cert.validation.check-revocation=true
+    mtls.cert.validation.max-path-length=3
+
+---
+apiVersion: networking.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: quantum-platform
+spec:
+  mtls:
+    mode: STRICT
+
+---
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: quantum-platform-authz
+  namespace: quantum-platform
+spec:
+  rules:
+  - from:
+    - source:
+        principals: ["cluster.local/ns/quantum-platform/sa/agent-fabric"]
+    to:
+    - operation:
+        methods: ["GET", "POST", "PUT"]
+        paths: ["/api/v1/*"]
+  - from:
+    - source:
+        principals: ["cluster.local/ns/quantum-platform/sa/java-services"]
+    to:
+    - operation:
+        methods: ["GET", "POST", "PUT", "DELETE"]
+        paths: ["/api/v1/*"]
+  - from:
+    - source:
+        namespaces: ["istio-system"]
+    to:
+    - operation:
+        methods: ["GET"]
+        paths: ["/health", "/metrics", "/actuator/health"]
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: security-policies
+  namespace: quantum-platform
+data:
+  security-policy.json: |
+    {
+      "version": "1.0",
+      "policies": {
+        "authentication": {
+          "jwt": {
+            "required": true,
+            "algorithms": ["HS256", "RS256"],
+            "verify_expiration": true,
+            "verify_signature": true,
+            "leeway": 30
+          },
+          "mtls": {
+            "required": true,
+            "verify_client_cert": true,
+            "verify_cert_chain": true
+          }
+        },
+        "authorization": {
+          "rbac": {
+            "enabled": true,
+            "default_action": "deny"
+          },
+          "rate_limiting": {
+            "enabled": true,
+            "default_limit": 100,
+            "window": "1m"
+          }
+        },
+        "data_protection": {
+          "pii_detection": {
+            "enabled": true,
+            "patterns": [
+              "\\b\\d{4}\\s?\\d{4}\\s?\\d{4}\\s?\\d{4}\\b",
+              "\\b\\d{4}\\s?\\d{4}\\s?\\d{4}\\b",
+              "\\b[A-Z]{5}\\d{4}[A-Z]\\b"
+            ]
+          },
+          "encryption": {
+            "at_rest": true,
+            "in_transit": true,
+            "algorithm": "AES-256-GCM"
+          }
+        },
+        "audit": {
+          "enabled": true,
+          "log_level": "INFO",
+          "include_request_body": false,
+          "include_response_body": false,
+          "retention_days": 90
+        }
+      }
+    }

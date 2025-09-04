@@ -1,0 +1,238 @@
+_format_version: "3.0"
+_transform: true
+
+services:
+  # Agent Fabric API Gateway
+  - name: agent-fabric-api
+    url: http://agent-fabric:8000
+    plugins:
+      - name: jwt
+        config:
+          secret_is_base64: false
+          key_claim_name: iss
+          claims_to_verify:
+            - exp
+            - iat
+      - name: rate-limiting
+        config:
+          minute: 100
+          hour: 1000
+          policy: local
+      - name: cors
+        config:
+          origins:
+            - "*"
+          methods:
+            - GET
+            - POST
+            - PUT
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Accept-Version
+            - Content-Length
+            - Content-MD5
+            - Content-Type
+            - Date
+            - Authorization
+          exposed_headers:
+            - X-Auth-Token
+          credentials: true
+          max_age: 3600
+    routes:
+      - name: agent-orchestration
+        paths:
+          - /api/v1/agents
+        methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+      - name: agent-workflows
+        paths:
+          - /api/v1/workflows
+        methods:
+          - GET
+          - POST
+
+  # Java Domain Services
+  - name: kyc-service
+    url: http://kyc-service:8080
+    plugins:
+      - name: jwt
+      - name: rate-limiting
+        config:
+          minute: 200
+          hour: 2000
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Service-Name:kyc-service"
+    routes:
+      - name: kyc-api
+        paths:
+          - /api/v1/kyc
+        methods:
+          - GET
+          - POST
+          - PUT
+
+  - name: bureau-service
+    url: http://bureau-service:8080
+    plugins:
+      - name: jwt
+      - name: rate-limiting
+        config:
+          minute: 150
+          hour: 1500
+    routes:
+      - name: bureau-api
+        paths:
+          - /api/v1/bureau
+        methods:
+          - GET
+          - POST
+
+  - name: credit-service
+    url: http://credit-service:8080
+    plugins:
+      - name: jwt
+      - name: rate-limiting
+        config:
+          minute: 100
+          hour: 1000
+    routes:
+      - name: credit-api
+        paths:
+          - /api/v1/credit
+        methods:
+          - GET
+          - POST
+
+  - name: fraud-service
+    url: http://fraud-service:8080
+    plugins:
+      - name: jwt
+      - name: rate-limiting
+        config:
+          minute: 300
+          hour: 3000
+    routes:
+      - name: fraud-api
+        paths:
+          - /api/v1/fraud
+        methods:
+          - GET
+          - POST
+
+  - name: payment-service
+    url: http://payment-service:8080
+    plugins:
+      - name: jwt
+      - name: rate-limiting
+        config:
+          minute: 50
+          hour: 500
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Critical-Service:payment"
+    routes:
+      - name: payment-api
+        paths:
+          - /api/v1/payments
+        methods:
+          - GET
+          - POST
+          - PUT
+
+  - name: document-service
+    url: http://document-service:8080
+    plugins:
+      - name: jwt
+      - name: rate-limiting
+        config:
+          minute: 200
+          hour: 2000
+      - name: request-size-limiting
+        config:
+          allowed_payload_size: 50
+    routes:
+      - name: document-api
+        paths:
+          - /api/v1/documents
+        methods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+
+# Global plugins
+plugins:
+  - name: prometheus
+    config:
+      per_consumer: true
+      status_code_metrics: true
+      latency_metrics: true
+      bandwidth_metrics: true
+  
+  - name: opentelemetry
+    config:
+      endpoint: "http://jaeger:14268/api/traces"
+      service_name: "kong-gateway"
+      batch_span_processor:
+        max_export_batch_size: 200
+        export_timeout: 2000
+        inactive_timeout: 1000
+
+# Consumers (JWT issuers)
+consumers:
+  - username: agent-fabric
+    jwt_secrets:
+      - key: agent-fabric-issuer
+        secret: "${AGENT_FABRIC_JWT_SECRET}"
+        algorithm: HS256
+  
+  - username: mobile-app
+    jwt_secrets:
+      - key: mobile-app-issuer
+        secret: "${MOBILE_APP_JWT_SECRET}"
+        algorithm: HS256
+  
+  - username: web-app
+    jwt_secrets:
+      - key: web-app-issuer
+        secret: "${WEB_APP_JWT_SECRET}"
+        algorithm: HS256
+
+# Upstreams for load balancing
+upstreams:
+  - name: agent-fabric-upstream
+    algorithm: round-robin
+    healthchecks:
+      active:
+        http_path: "/health"
+        healthy:
+          interval: 10
+          successes: 3
+        unhealthy:
+          interval: 10
+          http_failures: 3
+    targets:
+      - target: agent-fabric:8000
+        weight: 100
+
+  - name: java-services-upstream
+    algorithm: least-connections
+    healthchecks:
+      active:
+        http_path: "/actuator/health"
+        healthy:
+          interval: 15
+          successes: 2
+        unhealthy:
+          interval: 15
+          http_failures: 2

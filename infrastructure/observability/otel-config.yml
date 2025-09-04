@@ -1,0 +1,389 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+  namespace: quantum-platform
+data:
+  otel-collector-config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+      
+      jaeger:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:14250
+          thrift_http:
+            endpoint: 0.0.0.0:14268
+          thrift_compact:
+            endpoint: 0.0.0.0:6831
+      
+      prometheus:
+        config:
+          scrape_configs:
+            - job_name: 'quantum-services'
+              static_configs:
+                - targets: ['agent-fabric:8000', 'kyc-service:8080', 'bureau-service:8080']
+              scrape_interval: 15s
+              metrics_path: /metrics
+    
+    processors:
+      batch:
+        timeout: 1s
+        send_batch_size: 1024
+        send_batch_max_size: 2048
+      
+      memory_limiter:
+        limit_mib: 512
+      
+      resource:
+        attributes:
+          - key: service.namespace
+            value: quantum-platform
+            action: upsert
+          - key: deployment.environment
+            from_attribute: env
+            action: insert
+      
+      attributes:
+        actions:
+          - key: sensitive_data
+            action: delete
+          - key: user.id
+            action: hash
+          - key: account.number
+            action: hash
+      
+      filter:
+        traces:
+          span:
+            - 'attributes["http.url"] == nil'
+            - 'name == "health_check"'
+        metrics:
+          metric:
+            - 'name == "process.runtime.jvm.gc.duration"'
+    
+    exporters:
+      jaeger:
+        endpoint: jaeger-collector:14250
+        tls:
+          insecure: true
+      
+      prometheus:
+        endpoint: "0.0.0.0:8889"
+        namespace: quantum
+        const_labels:
+          platform: quantum-financial
+      
+      googlecloud:
+        project: ${GOOGLE_CLOUD_PROJECT}
+        endpoint: https://cloudtrace.googleapis.com/v1/projects/${GOOGLE_CLOUD_PROJECT}/traces
+        use_insecure: false
+        timeout: 12s
+        retry_on_failure:
+          enabled: true
+          initial_interval: 5s
+          max_interval: 30s
+          max_elapsed_time: 120s
+      
+      logging:
+        loglevel: info
+        sampling_initial: 5
+        sampling_thereafter: 200
+    
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+      
+      pprof:
+        endpoint: 0.0.0.0:1777
+      
+      zpages:
+        endpoint: 0.0.0.0:55679
+    
+    service:
+      extensions: [health_check, pprof, zpages]
+      pipelines:
+        traces:
+          receivers: [otlp, jaeger]
+          processors: [memory_limiter, resource, attributes, batch]
+          exporters: [jaeger, googlecloud, logging]
+        
+        metrics:
+          receivers: [otlp, prometheus]
+          processors: [memory_limiter, resource, filter, batch]
+          exporters: [prometheus, googlecloud]
+        
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, resource, batch]
+          exporters: [googlecloud, logging]
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: jaeger-config
+  namespace: quantum-platform
+data:
+  jaeger.yaml: |
+    query:
+      base-path: /jaeger
+      ui-config: /etc/jaeger/ui-config.json
+    
+    collector:
+      grpc-server:
+        host-port: 0.0.0.0:14250
+      http-server:
+        host-port: 0.0.0.0:14268
+    
+    storage:
+      type: elasticsearch
+      elasticsearch:
+        server-urls: http://elasticsearch:9200
+        index-prefix: jaeger
+        create-index-templates: true
+        version: 7
+        max-span-age: 168h
+        num-shards: 1
+        num-replicas: 0
+    
+    dependencies:
+      enabled: true
+      max-lookback: 168h
+
+  ui-config.json: |
+    {
+      "monitor": {
+        "menuEnabled": true
+      },
+      "dependencies": {
+        "menuEnabled": true,
+        "dagMaxNumServices": 200
+      },
+      "archiveEnabled": true,
+      "tracking": {
+        "gaID": null,
+        "trackErrors": true
+      },
+      "search": {
+        "maxLookback": {
+          "label": "7 days",
+          "value": "7d"
+        },
+        "maxTraces": 1500
+      }
+    }
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: quantum-platform
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+      external_labels:
+        cluster: quantum-platform
+        environment: ${ENVIRONMENT}
+    
+    rule_files:
+      - "/etc/prometheus/rules/*.yml"
+    
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets:
+              - alertmanager:9093
+    
+    scrape_configs:
+      - job_name: 'prometheus'
+        static_configs:
+          - targets: ['localhost:9090']
+      
+      - job_name: 'otel-collector'
+        static_configs:
+          - targets: ['otel-collector:8889']
+        scrape_interval: 10s
+      
+      - job_name: 'agent-fabric'
+        static_configs:
+          - targets: ['agent-fabric:8000']
+        metrics_path: /metrics
+        scrape_interval: 15s
+        relabel_configs:
+          - source_labels: [__address__]
+            target_label: service
+            replacement: agent-fabric
+      
+      - job_name: 'java-services'
+        static_configs:
+          - targets: 
+            - 'kyc-service:8080'
+            - 'bureau-service:8080'
+            - 'credit-service:8080'
+            - 'fraud-service:8080'
+            - 'payment-service:8080'
+            - 'document-service:8080'
+        metrics_path: /actuator/prometheus
+        scrape_interval: 15s
+        relabel_configs:
+          - source_labels: [__address__]
+            regex: '([^:]+):.*'
+            target_label: service
+            replacement: '${1}'
+      
+      - job_name: 'kong-gateway'
+        static_configs:
+          - targets: ['kong:8001']
+        metrics_path: /metrics
+        scrape_interval: 30s
+      
+      - job_name: 'kubernetes-pods'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - quantum-platform
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+
+  alert-rules.yml: |
+    groups:
+      - name: quantum-platform-alerts
+        rules:
+          - alert: HighErrorRate
+            expr: rate(http_requests_total{status=~"5.."}[5m]) > 0.1
+            for: 5m
+            labels:
+              severity: critical
+            annotations:
+              summary: "High error rate detected"
+              description: "Error rate is {{ $value }} for {{ $labels.service }}"
+          
+          - alert: HighLatency
+            expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 0.5
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High latency detected"
+              description: "95th percentile latency is {{ $value }}s for {{ $labels.service }}"
+          
+          - alert: ServiceDown
+            expr: up == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Service is down"
+              description: "{{ $labels.service }} has been down for more than 1 minute"
+          
+          - alert: HighMemoryUsage
+            expr: (process_resident_memory_bytes / process_virtual_memory_max_bytes) > 0.8
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High memory usage"
+              description: "Memory usage is {{ $value | humanizePercentage }} for {{ $labels.service }}"
+          
+          - alert: DatabaseConnectionPoolExhausted
+            expr: hikaricp_connections_active / hikaricp_connections_max > 0.9
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Database connection pool nearly exhausted"
+              description: "Connection pool usage is {{ $value | humanizePercentage }} for {{ $labels.service }}"
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: quantum-platform
+data:
+  quantum-platform-overview.json: |
+    {
+      "dashboard": {
+        "id": null,
+        "title": "Quantum Platform Overview",
+        "tags": ["quantum", "financial", "platform"],
+        "timezone": "browser",
+        "panels": [
+          {
+            "id": 1,
+            "title": "Request Rate",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "sum(rate(http_requests_total[5m])) by (service)",
+                "legendFormat": "{{service}}"
+              }
+            ],
+            "yAxes": [
+              {
+                "label": "Requests/sec"
+              }
+            ]
+          },
+          {
+            "id": 2,
+            "title": "Error Rate",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "sum(rate(http_requests_total{status=~\"5..\"}[5m])) by (service)",
+                "legendFormat": "{{service}} errors"
+              }
+            ]
+          },
+          {
+            "id": 3,
+            "title": "Response Time",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service))",
+                "legendFormat": "{{service}} p95"
+              }
+            ]
+          },
+          {
+            "id": 4,
+            "title": "Agent Workflow Success Rate",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "sum(rate(agent_workflow_completed_total{status=\"success\"}[5m])) / sum(rate(agent_workflow_completed_total[5m]))",
+                "legendFormat": "Success Rate"
+              }
+            ]
+          }
+        ],
+        "time": {
+          "from": "now-1h",
+          "to": "now"
+        },
+        "refresh": "30s"
+      }
+    }
