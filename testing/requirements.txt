@@ -1,0 +1,29 @@
+# Testing Framework Dependencies
+pytest==7.4.3
+pytest-asyncio==0.21.1
+pytest-mock==3.12.0
+pytest-cov==4.1.0
+pytest-xdist==3.5.0
+
+# HTTP Testing
+httpx==0.25.2
+requests==2.31.0
+
+# Database Testing
+asyncpg==0.29.0
+redis==5.0.1
+
+# TestContainers equivalent for Python
+testcontainers==3.7.1
+
+# Mock and Fixtures
+factory-boy==3.3.0
+faker==20.1.0
+
+# Performance Testing
+locust==2.17.0
+
+# Development
+black==23.11.0
+isort==5.12.0
+flake8==6.1.0
