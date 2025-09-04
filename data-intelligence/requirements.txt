@@ -1,0 +1,32 @@
+# Google Cloud Dependencies
+google-cloud-aiplatform==1.38.1
+google-cloud-storage==2.10.0
+google-cloud-kms==2.19.1
+google-cloud-secret-manager==2.16.4
+google-auth==2.23.4
+
+# Database Dependencies
+asyncpg==0.29.0
+pgvector==0.2.4
+
+# ML and Data Processing
+numpy==1.24.3
+pandas==2.0.3
+
+# Cryptography
+cryptography==41.0.7
+
+# Async and Retry
+tenacity==8.2.3
+aiofiles==23.2.1
+
+# Testing Dependencies
+pytest==7.4.3
+pytest-asyncio==0.21.1
+pytest-mock==3.12.0
+
+# Development Dependencies
+black==23.11.0
+isort==5.12.0
+flake8==6.1.0
+mypy==1.7.1
