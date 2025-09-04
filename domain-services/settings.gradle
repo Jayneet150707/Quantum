@@ -1,0 +1,10 @@
+rootProject.name = 'quantum-domain-services'
+
+include 'kyc-service'
+include 'bureau-service'
+include 'credit-service'
+include 'fraud-service'
+include 'payment-service'
+include 'document-service'
+include 'notification-service'
+include 'audit-service'
